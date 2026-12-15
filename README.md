@@ -1,0 +1,43 @@
+# JurisCentral – Verificador de Provas
+
+Os dois programas que conferem, por conta própria, um pacote da **Preservação de Provas** da JurisCentral IA. Estão
+publicados para que qualquer pessoa – juízo, perito, parte contrária – possa ler o código e rodá-lo sem depender da
+JurisCentral.
+
+| Arquivo | O que faz | Internet |
+|---|---|---|
+| `verificar.py` | O mesmo que vem dentro de cada pacote. Confere cada arquivo contra o manifesto (SHA-256, SHA-512 e tamanho), os carimbos do tempo RFC 3161 com o OpenSSL, a prova OpenTimestamps, o trecho da cadeia de custódia, o selo e o registro da AWS (CloudTrail). | Não |
+| `ancora.py` | Liga o selo do pacote à âncora diária publicada: baixa os elos entre o selo e a âncora, recalcula cada um e confere o carimbo do tempo e a prova OpenTimestamps da âncora. | Sim |
+
+Os dois usam só a biblioteca padrão do Python 3 e o OpenSSL. No Windows, o OpenSSL que vem com o Git serve; se ele
+não estiver no PATH, use `--openssl CAMINHO`.
+
+## Como usar
+
+```
+python3 verificar.py PRV-2026-000123.zip      # ou a pasta extraída: python3 verificar.py .
+python3 ancora.py PRV-2026-000123.zip
+```
+
+- `verificar.py` termina com **PACOTE ÍNTEGRO** (saída 0) ou aponta cada erro (saída 1). Uma alteração de um único
+  byte em qualquer arquivo é acusada.
+- `ancora.py` termina com **LIGADO À ÂNCORA** (saída 0), aponta o problema (saída 1) ou avisa que a âncora do dia
+  ainda não saiu (saída 2; ela sai às 23h55, horário de Fortaleza).
+- Com `--cadeia CADEIA.pem`, os dois conferem o carimbo do tempo contra a cadeia baixada do site da própria
+  carimbadora, em vez da que vem no pacote ou no verificador público.
+
+## O verificar.py do pacote é este?
+
+Compare o SHA-256 do `verificar.py` que veio no pacote (`sha256sum verificar.py`, ou `certutil -hashfile
+verificar.py SHA256` no Windows) com a tabela. Cada versão nova entra aqui, e o histórico do repositório mostra o que
+mudou.
+
+| Versão | SHA-256 do `verificar.py` |
+|---|---|
+| 1 (dezembro de 2026, fase de testes) | `1ca4e96cd7a4c585722792f2815ec597d58cdc7bc764a3d1d3b2df203afb26f2` |
+
+## Mais
+
+- Verificador público: https://verificar.juriscentral.ia.br
+- Âncoras diárias: https://verificar.juriscentral.ia.br/ancoras
+- Metodologia (o que o relatório prova e o que não prova): https://verificar.juriscentral.ia.br/metodologia

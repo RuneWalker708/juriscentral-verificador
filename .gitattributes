@@ -1,0 +1,2 @@
+# Os .py saem byte a byte como foram publicados: o SHA-256 da tabela do README tem de bater.
+*.py -text
