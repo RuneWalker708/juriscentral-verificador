@@ -9,7 +9,9 @@ Confere:
   5. que a custódia registra o hash de cada arquivo, do manifesto, dos carimbos, do registro da AWS e do relatório;
   6. o selo: relatório, manifesto, carimbo do relatório e ponta da custódia;
   7. o registro da AWS (CloudTrail): é o registrado, é da máquina da captura, mostra a destruição e as chamadas vigiadas
-     (na M4, arquivo enviado pelo solicitante, não há máquina de captura: confere-se o recebimento na custódia).
+     (na M4 e na M5, arquivo enviado pelo solicitante, não há máquina de captura: confere-se o recebimento na custódia);
+  8. na M5 (e-mail), confere de novo, aqui e sem internet, cada assinatura DKIM do .eml com a chave que veio na resposta
+     do DNS guardada no pacote, por uma implementação própria (só a biblioteca padrão), e compara com o relatório.
 
 Uso:  python3 verificar.py PACOTE.zip|PASTA [--openssl CAMINHO] [--cadeia CADEIA.pem]
 
@@ -20,10 +22,12 @@ https://verificar.juriscentral.ia.br (o elo da ponta tem de ser o mesmo).
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -160,6 +164,226 @@ def conferir_custodia(p: Placar, trecho: dict) -> list[dict]:
     return [{**ev, "c": json.loads(ev["conteudo"])} for ev in eventos if ev.get("conteudo")]
 
 
+# --- DKIM (M5), sem bibliotecas de fora: RFC 6376 (assinatura), RFC 1035 (resposta do DNS), RFC 8017 (RSA) ----------
+
+DIGEST_INFO = {"sha256": bytes.fromhex("3031300d060960864801650304020105000420"),
+               "sha1": bytes.fromhex("3021300906052b0e03021a05000414")}
+BTAG = re.compile(rb"([;\s]b\s*=)(?:(?:(?:\s*\r?\n)?\s+)?[a-zA-Z0-9+/=])*(?:\r?\n\Z)?")
+
+
+def dns_txt(bruto: bytes, nome: str) -> bytes | None:
+    """O 1.º registro TXT da seção de respostas (como o dkimpy usou na emissão), conferindo que a pergunta é `nome`."""
+    def ler_nome(pos: int) -> tuple[str, int]:
+        partes, volta = [], None
+        for _ in range(256):
+            n = bruto[pos]
+            if n == 0:
+                pos += 1
+                break
+            if n & 0xC0 == 0xC0:
+                volta = pos + 2 if volta is None else volta
+                pos = ((n & 0x3F) << 8) | bruto[pos + 1]
+                continue
+            partes.append(bruto[pos + 1:pos + 1 + n].decode("ascii", "replace"))
+            pos += 1 + n
+        return ".".join(partes).lower(), (volta if volta is not None else pos)
+    perguntas, respostas = struct.unpack("!HH", bruto[4:8])
+    pos, perguntado = 12, None
+    for _ in range(perguntas):
+        perguntado, pos = ler_nome(pos)
+        pos += 4
+    if perguntado != nome.lower().rstrip("."):
+        raise ValueError(f"a resposta é sobre {perguntado}, não sobre {nome}")
+    for _ in range(respostas):
+        _dono, pos = ler_nome(pos)
+        tipo, _classe, _ttl, tam = struct.unpack("!HHIH", bruto[pos:pos + 10])
+        pos += 10
+        rdata, pos = bruto[pos:pos + tam], pos + tam
+        if tipo == 16:
+            saida, i = b"", 0
+            while i < len(rdata):
+                saida += rdata[i + 1:i + 1 + rdata[i]]
+                i += 1 + rdata[i]
+            return saida
+    return None
+
+
+def tags_dkim(valor: bytes) -> dict:
+    saida = {}
+    for parte in valor.split(b";"):
+        if b"=" in parte:
+            k, v = parte.split(b"=", 1)
+            saida[k.strip().decode("ascii", "replace")] = v.strip()
+    return saida
+
+
+def _der(b: bytes, pos: int) -> tuple[int, bytes, int]:
+    tag, tam = b[pos], b[pos + 1]
+    pos += 2
+    if tam & 0x80:
+        n = tam & 0x7F
+        tam, pos = int.from_bytes(b[pos:pos + n], "big"), pos + n
+    return tag, b[pos:pos + tam], pos + tam
+
+
+def chave_rsa(der: bytes) -> tuple[int, int]:
+    """SubjectPublicKeyInfo (o que o DKIM publica) ou RSAPublicKey (PKCS#1) → (n, e)."""
+    _t, seq, _p = _der(der, 0)
+    t1, _v1, p1 = _der(seq, 0)
+    if t1 == 0x30:
+        t2, bits, _p2 = _der(seq, p1)
+        if t2 != 0x03:
+            raise ValueError("chave sem BIT STRING")
+        _t3, seq, _p3 = _der(bits[1:], 0)
+    _tn, n, pn = _der(seq, 0)
+    _te, e, _pe = _der(seq, pn)
+    return int.from_bytes(n, "big"), int.from_bytes(e, "big")
+
+
+def partir_email(dados: bytes) -> tuple[list[list[bytes]], bytes]:
+    """Cabeçalhos e corpo, aceitando CRLF ou LF (como o dkimpy, que o .eml baixado às vezes vem só com LF)."""
+    linhas = re.split(rb"\r?\n", dados)
+    cabs, i = [], 0
+    while i < len(linhas):
+        linha = linhas[i]
+        if not linha:
+            i += 1
+            break
+        if linha[:1] in (b" ", b"\t"):
+            cabs[-1][1] += linha + b"\r\n"
+        else:
+            m = re.match(rb"([\x21-\x7e]+?):", linha)
+            if m:
+                cabs.append([m.group(1), linha[m.end():] + b"\r\n"])
+            elif not linha.startswith(b"From "):
+                raise ValueError("cabeçalho malformado")
+        i += 1
+    return cabs, b"\r\n".join(linhas[i:])
+
+
+def _linhas_finais(c: bytes) -> bytes:
+    fim = None
+    while c.endswith(b"\r\n", 0, fim):
+        fim = -2 if fim is None else fim - 2
+    if fim is None:
+        return c + b"\r\n"
+    fim += 2
+    return c if fim == 0 else c[:fim]
+
+
+def canon_corpo(c: bytes, alg: str) -> bytes:
+    if alg == "simple":
+        return _linhas_finais(c)
+    c = re.sub(rb"[\t ]+", b" ", re.sub(rb"[\t ]+\r\n", b"\r\n", c))
+    c = _linhas_finais(c)
+    return b"" if c == b"\r\n" else c
+
+
+def canon_cabs(cabs: list, alg: str) -> list:
+    if alg == "simple":
+        return [(n, v) for n, v in cabs]
+    return [(n.lower().rstrip(), re.sub(rb"[\t ]+", b" ", re.sub(rb"\r?\n", b"", v)).strip() + b"\r\n") for n, v in cabs]
+
+
+def dkim_confere(dados: bytes, idx: int, txt: bytes | None) -> tuple[bool | None, str]:
+    """Confere a idx-ésima DKIM-Signature (de cima para baixo). None = não dá para conferir aqui (algoritmo)."""
+    cabs, corpo = partir_email(dados)
+    assinaturas = [c for c in cabs if c[0].lower() == b"dkim-signature"]
+    sig_cab = assinaturas[idx]
+    t = tags_dkim(sig_cab[1])
+    a = t.get("a", b"").decode("ascii", "replace").strip().lower()
+    if a not in ("rsa-sha256", "rsa-sha1"):
+        return None, f"algoritmo {a or '?'} não é conferido por este verificador"
+    hashname = a.split("-")[1]
+    if txt is None:
+        return False, "a chave pública não está publicada no DNS"
+    chave = tags_dkim(txt)
+    p = re.sub(rb"\s+", b"", chave.get("p", b""))
+    if not p:
+        return False, "a chave pública não está publicada no DNS (revogada)"
+    n, e = chave_rsa(base64.b64decode(p))
+    c = t.get("c", b"simple/simple").decode("ascii", "replace").strip().lower()
+    ccab, ccorpo = (c.split("/", 1) + ["simple"])[:2] if "/" in c else (c, "simple")
+    corpo_c = canon_corpo(corpo, ccorpo)
+    if t.get("l", b"").strip().isdigit():
+        corpo_c = corpo_c[:int(t["l"])]
+    bh = base64.b64encode(hashlib.new(hashname, corpo_c).digest())
+    if bh != re.sub(rb"\s+", b"", t.get("bh", b"")):
+        return False, "o corpo mudou depois da assinatura (o hash do corpo não confere)"
+    incluidos = [x.lower() for x in re.split(rb"\s*:\s*", re.sub(rb"\s+", b"", t.get("h", b""))) if x]
+    canon = canon_cabs(cabs, ccab)
+    escolhidos, ultimo = [], {}
+    for h in incluidos:
+        i = ultimo.get(h, len(canon))
+        while i > 0:
+            i -= 1
+            if canon[i][0].lower() == h:
+                escolhidos.append(canon[i])
+                break
+        ultimo[h] = i
+    propria = canon_cabs([(sig_cab[0], BTAG.sub(rb"\1", sig_cab[1]))], ccab)
+    hasher = hashlib.new(hashname)
+    for nome, valor in escolhidos + [(x, y.rstrip()) for x, y in propria]:
+        hasher.update(nome + b":" + valor)
+    k = (n.bit_length() + 7) // 8
+    s = int.from_bytes(base64.b64decode(re.sub(rb"\s+", b"", t.get("b", b""))), "big")
+    if s >= n:
+        return False, "os cabeçalhos assinados mudaram ou a chave não corresponde"
+    em = pow(s, e, n).to_bytes(k, "big")
+    di = DIGEST_INFO[hashname] + hasher.digest()
+    esperado = b"\x00\x01" + b"\xff" * (k - len(di) - 3) + b"\x00" + di
+    return (True, "confere") if em == esperado else (False, "os cabeçalhos assinados mudaram ou a chave não corresponde")
+
+
+def conferir_dkim(p: "Placar", pasta: Path, m: dict):
+    env = (m.get("enviado") or {}).get("caminho")
+    arq_email = pasta / "metadados" / "email.json"
+    if not env or not (pasta / env).exists() or not arq_email.exists():
+        p.item(False, "M5: o .eml ou metadados/email.json AUSENTE")
+        return
+    dados = (pasta / env).read_bytes()
+    info = json.loads(arq_email.read_text(encoding="utf-8"))
+    registradas = info.get("dkim") or []
+    if not registradas:
+        p.nota("o e-mail não tem assinatura DKIM (vale como arquivo fornecido pelo solicitante)")
+        return
+    for i, r in enumerate(registradas):
+        nome = f"{r.get('s')}._domainkey.{r.get('d')}".lower()
+        txt, fonte = None, None
+        for c in info.get("dns") or []:
+            f = pasta / str(c.get("arquivo") or "")
+            if c.get("nome") == nome and c.get("arquivo") and f.is_file():
+                try:
+                    txt = dns_txt(f.read_bytes(), nome)
+                except (ValueError, IndexError, struct.error):
+                    continue
+                fonte = f"{c.get('resolvedor')}, {c.get('arquivo')}"
+                if txt is not None:
+                    break
+        try:
+            ok, motivo = dkim_confere(dados, i, txt)
+        except (ValueError, IndexError, KeyError, struct.error, base64.binascii.Error) as e:
+            ok, motivo = False, f"não deu para conferir ({e})"
+        rot = f"assinatura {i + 1} (d={r.get('d')}, s={r.get('s')})"
+        if ok is None:
+            p.nota(f"{rot}: {motivo}; na emissão: {r.get('resultado')}")
+            continue
+        sem_chave = not ok and "não está publicada" in motivo
+        aqui = "confere" if ok else "sem chave" if sem_chave else "não confere"
+        igual = aqui == r.get("resultado")
+        p.item(igual, f"{rot}: {aqui} aqui, como no relatório" + ("" if ok else f" ({motivo})") if igual
+               else f"{rot}: aqui {aqui} ({motivo}), mas o relatório diz {r.get('resultado')} – DIVERGE")
+        if fonte:
+            p.nota(f"chave lida da resposta do DNS guardada ({fonte})")
+        if r.get("prazo_vencido"):
+            p.nota("o prazo da assinatura (x=) já tinha vencido na emissão; este verificador, como a emissão, faz a conta "
+                   "criptográfica sem o prazo (regra da entrega do e-mail, não da integridade)")
+    arc = info.get("arc")
+    if arc:
+        p.nota(f"ARC conferido na emissão: cadeia {arc.get('cadeia')} ({', '.join(i.get('provedor', '?') for i in arc.get('instancias') or [])}); "
+               "este verificador reconfere só o DKIM")
+
+
 def verificar(alvo: Path, openssl: str | None, cadeia_externa: Path | None) -> int:
     tmp = None
     if alvo.is_file() and alvo.suffix.lower() == ".zip":
@@ -189,8 +413,10 @@ def _verificar(pasta: Path, openssl: str | None, cadeia_externa: Path | None) ->
     print(f"Manifesto SHA-256 {sha_man}")
     sha_rel = hashes(pasta / "relatorio.pdf")["sha256"] if (pasta / "relatorio.pdf").exists() else None
 
-    m4 = m.get("modalidade") == "M4"
-    p.titulo("1. " + ("Arquivo enviado e o que se leu dele" if m4 else "Arquivos da captura") + " (contra o manifesto)")
+    m5 = m.get("modalidade") == "M5"
+    m4 = m.get("modalidade") in ("M4", "M5")   # M4 e M5: arquivo enviado pelo solicitante, sem máquina de captura
+    p.titulo("1. " + ("E-mail enviado e o que se leu dele" if m5 else "Arquivo enviado e o que se leu dele" if m4
+                      else "Arquivos da captura") + " (contra o manifesto)")
     for a in m["arquivos"]:
         nome = caminho(a)
         f = pasta / nome
@@ -201,6 +427,10 @@ def _verificar(pasta: Path, openssl: str | None, cadeia_externa: Path | None) ->
         ok = h["sha256"] == a["sha256"] and h["sha512"] == a["sha512"] and h["tamanho"] == a["tamanho"]
         p.item(ok, f"{nome}: SHA-256 e SHA-512 conferem" if ok
                else f"{nome}: ALTERADO (SHA-256 agora {h['sha256'][:16]}…)")
+
+    if m5:
+        p.titulo("1-A. Assinaturas DKIM do e-mail, conferidas de novo aqui (sem internet)")
+        conferir_dkim(p, pasta, m)
 
     p.titulo("2. Carimbos do tempo (RFC 3161)")
     if cadeia_externa:
@@ -287,7 +517,7 @@ def _verificar(pasta: Path, openssl: str | None, cadeia_externa: Path | None) ->
     arq = pasta / "registro_aws.json"
     reg = ultimo_de("registro_aws.coletado")
     if m4 and not arq.exists():
-        p.nota("M4: não houve máquina de captura (o arquivo veio do solicitante); o recebimento está conferido no item 5")
+        p.nota(f"{m['modalidade']}: não houve máquina de captura (o arquivo veio do solicitante); o recebimento está conferido no item 5")
     elif not arq.exists():
         p.item(False, "registro_aws.json AUSENTE")
     else:

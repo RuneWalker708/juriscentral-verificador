@@ -6,7 +6,7 @@ JurisCentral.
 
 | Arquivo | O que faz | Internet |
 |---|---|---|
-| `verificar.py` | O mesmo que vem dentro de cada pacote. Confere cada arquivo contra o manifesto (SHA-256, SHA-512 e tamanho), os carimbos do tempo RFC 3161 com o OpenSSL, a prova OpenTimestamps, o trecho da cadeia de custódia, o selo e o registro da AWS (CloudTrail). No arquivo enviado pelo solicitante, confere também o arquivo e os metadados lidos dele. | Não |
+| `verificar.py` | O mesmo que vem dentro de cada pacote. Confere cada arquivo contra o manifesto (SHA-256, SHA-512 e tamanho), os carimbos do tempo RFC 3161 com o OpenSSL, a prova OpenTimestamps, o trecho da cadeia de custódia, o selo e o registro da AWS (CloudTrail). No arquivo enviado pelo solicitante, confere também o arquivo e os metadados lidos dele; no e-mail, refaz a conferência das assinaturas DKIM com as respostas do DNS guardadas no pacote. | Não |
 | `ancora.py` | Liga o selo do pacote à âncora diária publicada: baixa os elos entre o selo e a âncora, recalcula cada um e confere o carimbo do tempo e a prova OpenTimestamps da âncora. | Sim |
 
 Os dois usam só a biblioteca padrão do Python 3 e o OpenSSL. No Windows, o OpenSSL que vem com o Git serve; se ele
@@ -36,6 +36,7 @@ mudou.
 |---|---|
 | 1 (dezembro de 2026, fase de testes) | `1ca4e96cd7a4c585722792f2815ec597d58cdc7bc764a3d1d3b2df203afb26f2` |
 | 2 (dezembro de 2026, também confere o arquivo enviado pelo solicitante) | `15838eb0de6e3bb3f975d9c617804b7084e315301132b0e4e5e541d9bb33b6b1` |
+| 3 (dezembro de 2026, também refaz sem internet a conferência DKIM do e-mail) | `782365fc4d52683f8af75320f37b00f78bf14482246c5ee4d7988e46b148c00e` |
 
 ## Mais
 
