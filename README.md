@@ -37,6 +37,7 @@ mudou.
 | 1 (dezembro de 2026, fase de testes) | `1ca4e96cd7a4c585722792f2815ec597d58cdc7bc764a3d1d3b2df203afb26f2` |
 | 2 (dezembro de 2026, também confere o arquivo enviado pelo solicitante) | `15838eb0de6e3bb3f975d9c617804b7084e315301132b0e4e5e541d9bb33b6b1` |
 | 3 (dezembro de 2026, também refaz sem internet a conferência DKIM do e-mail) | `782365fc4d52683f8af75320f37b00f78bf14482246c5ee4d7988e46b148c00e` |
+| 4 (dezembro de 2026, separa "corpo não confere": cabeçalhos assinados conferem, corpo recriado ou alterado) | `648e720bf082d866f8e03255722e550f8e0f127fc56dc653be882053d650b346` |
 
 ## Mais
 

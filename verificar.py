@@ -285,6 +285,9 @@ def canon_cabs(cabs: list, alg: str) -> list:
     return [(n.lower().rstrip(), re.sub(rb"[\t ]+", b" ", re.sub(rb"\r?\n", b"", v)).strip() + b"\r\n") for n, v in cabs]
 
 
+CORPO_NAO_CONFERE = "os cabeçalhos assinados conferem; o corpo deste arquivo não é o que foi assinado"
+
+
 def dkim_confere(dados: bytes, idx: int, txt: bytes | None) -> tuple[bool | None, str]:
     """Confere a idx-ésima DKIM-Signature (de cima para baixo). None = não dá para conferir aqui (algoritmo)."""
     cabs, corpo = partir_email(dados)
@@ -308,8 +311,8 @@ def dkim_confere(dados: bytes, idx: int, txt: bytes | None) -> tuple[bool | None
     if t.get("l", b"").strip().isdigit():
         corpo_c = corpo_c[:int(t["l"])]
     bh = base64.b64encode(hashlib.new(hashname, corpo_c).digest())
-    if bh != re.sub(rb"\s+", b"", t.get("bh", b"")):
-        return False, "o corpo mudou depois da assinatura (o hash do corpo não confere)"
+    corpo_ok = bh == re.sub(rb"\s+", b"", t.get("bh", b""))
+    corpo_mudou = "o corpo mudou depois da assinatura (o hash do corpo não confere)"
     incluidos = [x.lower() for x in re.split(rb"\s*:\s*", re.sub(rb"\s+", b"", t.get("h", b""))) if x]
     canon = canon_cabs(cabs, ccab)
     escolhidos, ultimo = [], {}
@@ -327,12 +330,17 @@ def dkim_confere(dados: bytes, idx: int, txt: bytes | None) -> tuple[bool | None
         hasher.update(nome + b":" + valor)
     k = (n.bit_length() + 7) // 8
     s = int.from_bytes(base64.b64decode(re.sub(rb"\s+", b"", t.get("b", b""))), "big")
+    cab_mudou = "os cabeçalhos assinados mudaram ou a chave não corresponde"
     if s >= n:
-        return False, "os cabeçalhos assinados mudaram ou a chave não corresponde"
+        return False, (cab_mudou if corpo_ok else corpo_mudou)
     em = pow(s, e, n).to_bytes(k, "big")
     di = DIGEST_INFO[hashname] + hasher.digest()
     esperado = b"\x00\x01" + b"\xff" * (k - len(di) - 3) + b"\x00" + di
-    return (True, "confere") if em == esperado else (False, "os cabeçalhos assinados mudaram ou a chave não corresponde")
+    if em != esperado:
+        return False, (cab_mudou if corpo_ok else corpo_mudou)
+    # Os cabeçalhos conferem; o corpo, não: o Outlook/Exchange recria o corpo ao exportar o .eml (e quem edita o corpo
+    # também chega aqui). Os cabeçalhos assinados valem; o corpo, não.
+    return (True, "confere") if corpo_ok else (False, CORPO_NAO_CONFERE)
 
 
 def conferir_dkim(p: "Placar", pasta: Path, m: dict):
@@ -369,7 +377,8 @@ def conferir_dkim(p: "Placar", pasta: Path, m: dict):
             p.nota(f"{rot}: {motivo}; na emissão: {r.get('resultado')}")
             continue
         sem_chave = not ok and "não está publicada" in motivo
-        aqui = "confere" if ok else "sem chave" if sem_chave else "não confere"
+        aqui = ("confere" if ok else "sem chave" if sem_chave else "corpo não confere" if motivo == CORPO_NAO_CONFERE
+                else "não confere")
         igual = aqui == r.get("resultado")
         p.item(igual, f"{rot}: {aqui} aqui, como no relatório" + ("" if ok else f" ({motivo})") if igual
                else f"{rot}: aqui {aqui} ({motivo}), mas o relatório diz {r.get('resultado')} – DIVERGE")
