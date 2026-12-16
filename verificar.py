@@ -8,7 +8,8 @@ Confere:
   4. o trecho da custódia: cada elo = SHA-256(elo anterior | número | hora | hash do conteúdo), sem buraco;
   5. que a custódia registra o hash de cada arquivo, do manifesto, dos carimbos, do registro da AWS e do relatório;
   6. o selo: relatório, manifesto, carimbo do relatório e ponta da custódia;
-  7. o registro da AWS (CloudTrail): é o registrado, é da máquina da captura, mostra a destruição e as chamadas vigiadas.
+  7. o registro da AWS (CloudTrail): é o registrado, é da máquina da captura, mostra a destruição e as chamadas vigiadas
+     (na M4, arquivo enviado pelo solicitante, não há máquina de captura: confere-se o recebimento na custódia).
 
 Uso:  python3 verificar.py PACOTE.zip|PASTA [--openssl CAMINHO] [--cadeia CADEIA.pem]
 
@@ -34,6 +35,11 @@ OTS_BITCOIN = b"\x05\x88\x96\x0d\x73\xd7\x19\x01"
 OTS_PENDENTE = b"\x83\xdf\xe3\x0d\x2e\xf9\x0c\x8e"
 DO_PACOTE = {"selo.json", "custodia.json", "carimbadoras.json", "verificar.py", "LEIA-ME.txt"}
 VIGIADAS_PADRAO = 9
+
+
+def caminho(a: dict) -> str:
+    """Onde o arquivo do manifesto está no pacote: a M1 lista só o nome (tudo em captura/); a M4 dá o caminho."""
+    return a.get("caminho") or f"captura/{a['nome']}"
 
 
 def sha256(b: bytes) -> str:
@@ -183,16 +189,18 @@ def _verificar(pasta: Path, openssl: str | None, cadeia_externa: Path | None) ->
     print(f"Manifesto SHA-256 {sha_man}")
     sha_rel = hashes(pasta / "relatorio.pdf")["sha256"] if (pasta / "relatorio.pdf").exists() else None
 
-    p.titulo("1. Arquivos da captura (contra o manifesto)")
+    m4 = m.get("modalidade") == "M4"
+    p.titulo("1. " + ("Arquivo enviado e o que se leu dele" if m4 else "Arquivos da captura") + " (contra o manifesto)")
     for a in m["arquivos"]:
-        f = pasta / "captura" / a["nome"]
-        if not f.exists():
-            p.item(False, f"captura/{a['nome']}: AUSENTE")
+        nome = caminho(a)
+        f = pasta / nome
+        if PurePosixPath(nome).is_absolute() or ".." in PurePosixPath(nome).parts or not f.exists():
+            p.item(False, f"{nome}: AUSENTE")
             continue
         h = hashes(f)
         ok = h["sha256"] == a["sha256"] and h["sha512"] == a["sha512"] and h["tamanho"] == a["tamanho"]
-        p.item(ok, f"captura/{a['nome']}: SHA-256 e SHA-512 conferem" if ok
-               else f"captura/{a['nome']}: ALTERADO (SHA-256 agora {h['sha256'][:16]}…)")
+        p.item(ok, f"{nome}: SHA-256 e SHA-512 conferem" if ok
+               else f"{nome}: ALTERADO (SHA-256 agora {h['sha256'][:16]}…)")
 
     p.titulo("2. Carimbos do tempo (RFC 3161)")
     if cadeia_externa:
@@ -223,16 +231,26 @@ def _verificar(pasta: Path, openssl: str | None, cadeia_externa: Path | None) ->
         return achados[-1] if achados else None
 
     p.titulo("5. A custódia registra cada arquivo")
-    registrados = [f"captura/{a['nome']}" for a in m["arquivos"]] + ["manifesto.json"] + (["relatorio.pdf"] if sha_rel else [])
+    enviados = {caminho(a) for a in m["arquivos"] if a.get("papel") == "enviado"}
+    registrados = [caminho(a) for a in m["arquivos"]] + ["manifesto.json"] + (["relatorio.pdf"] if sha_rel else [])
     for nome in registrados:
-        ev = ultimo_de("arquivo.registrado", nome=nome)
+        # O arquivo enviado (M4) entra na custódia no recebimento, anotado pela edge depois de o S3 conferir o SHA-256.
+        ev = ultimo_de("arquivo.recebido" if nome in enviados else "arquivo.registrado", nome=nome)
         f = pasta / nome
         ok = bool(ev) and f.exists() and ev["c"]["dados"]["sha256"] == hashes(f)["sha256"]
-        p.item(ok, f"{nome}: registrado no nº {ev['seq']}" if ok else f"{nome}: AUSENTE da custódia ou com outro hash")
-    gerado = ultimo_de("captura.manifesto_gerado")
+        rotulo = "recebido" if nome in enviados else "registrado"
+        p.item(ok, f"{nome}: {rotulo} no nº {ev['seq']}" if ok else f"{nome}: AUSENTE da custódia ou com outro hash")
+    if m4:
+        conf = ultimo_de("emissao.arquivo_conferido")
+        env = m.get("enviado") or {}
+        ok = bool(conf) and conf["c"]["dados"].get("sha256") == env.get("sha256") and conf["c"]["dados"].get("sha512") == env.get("sha512")
+        p.item(ok, f"a emissora recalculou o arquivo enviado no nº {conf['seq']} e bate com o manifesto" if ok
+               else "o recálculo do arquivo enviado NÃO está na custódia ou não bate com o manifesto")
+    gerado = ultimo_de("emissao.manifesto_gerado" if m4 else "captura.manifesto_gerado")
+    onde = "na máquina emissora" if m4 else "na máquina de captura"
     p.item(bool(gerado) and gerado["c"]["dados"].get("sha256") == sha_man,
-           "manifesto gerado na máquina de captura é este" if gerado and gerado["c"]["dados"].get("sha256") == sha_man
-           else "o manifesto gerado na captura NÃO é este")
+           f"manifesto gerado {onde} é este" if gerado and gerado["c"]["dados"].get("sha256") == sha_man
+           else f"o manifesto gerado {onde} NÃO é este")
     carimbo = ultimo_de("carimbo.manifesto")
     cd = carimbo["c"]["dados"] if carimbo else {}
     ok = bool(carimbo) and cd.get("manifesto_sha256") == sha_man and (pasta / "carimbos/manifesto.tsr").exists() \
@@ -268,7 +286,9 @@ def _verificar(pasta: Path, openssl: str | None, cadeia_externa: Path | None) ->
     p.titulo("7. Registro da AWS (CloudTrail)")
     arq = pasta / "registro_aws.json"
     reg = ultimo_de("registro_aws.coletado")
-    if not arq.exists():
+    if m4 and not arq.exists():
+        p.nota("M4: não houve máquina de captura (o arquivo veio do solicitante); o recebimento está conferido no item 5")
+    elif not arq.exists():
         p.item(False, "registro_aws.json AUSENTE")
     else:
         ok = bool(reg) and reg["c"]["dados"].get("sha256") == hashes(arq)["sha256"]
