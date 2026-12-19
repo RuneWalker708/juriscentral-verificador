@@ -39,6 +39,7 @@ mudou.
 | 2 (dezembro de 2026, também confere o arquivo enviado pelo solicitante) | `15838eb0de6e3bb3f975d9c617804b7084e315301132b0e4e5e541d9bb33b6b1` |
 | 3 (dezembro de 2026, também refaz sem internet a conferência DKIM do e-mail) | `782365fc4d52683f8af75320f37b00f78bf14482246c5ee4d7988e46b148c00e` |
 | 4 (dezembro de 2026, separa "corpo não confere": cabeçalhos assinados conferem, corpo recriado ou alterado) | `648e720bf082d866f8e03255722e550f8e0f127fc56dc653be882053d650b346` |
+| 5 (dezembro de 2026, registro da AWS: cada chamada vigiada se classifica pelo alvo – só a que atinge a máquina da captura ou o disco dela é problema; vigia também parada da máquina e troca de disco) | `ab458aa0119fdd78e7a3cafa019e5717e456185dfcc6000768eee10b7565632a` |
 
 ## Âncoras diárias
 

@@ -8,8 +8,9 @@ Confere:
   4. o trecho da custódia: cada elo = SHA-256(elo anterior | número | hora | hash do conteúdo), sem buraco;
   5. que a custódia registra o hash de cada arquivo, do manifesto, dos carimbos, do registro da AWS e do relatório;
   6. o selo: relatório, manifesto, carimbo do relatório e ponta da custódia;
-  7. o registro da AWS (CloudTrail): é o registrado, é da máquina da captura, mostra a destruição e as chamadas vigiadas
-     (na M4 e na M5, arquivo enviado pelo solicitante, não há máquina de captura: confere-se o recebimento na custódia);
+  7. o registro da AWS (CloudTrail): é o registrado, é da máquina da captura, mostra a destruição, e nenhuma chamada
+     vigiada da conta (cópia, acesso remoto, parada, troca de disco) atingiu a máquina ou o disco dela – as que
+     atingiram outros recursos da conta são listadas, sem falha (na M4 e na M5, arquivo enviado pelo solicitante, não há máquina de captura: confere-se o recebimento na custódia);
   8. na M5 (e-mail), confere de novo, aqui e sem internet, cada assinatura DKIM do .eml com a chave que veio na resposta
      do DNS guardada no pacote, por uma implementação própria (só a biblioteca padrão), e compara com o relatório.
 
@@ -39,6 +40,44 @@ OTS_BITCOIN = b"\x05\x88\x96\x0d\x73\xd7\x19\x01"
 OTS_PENDENTE = b"\x83\xdf\xe3\x0d\x2e\xf9\x0c\x8e"
 DO_PACOTE = {"selo.json", "custodia.json", "carimbadoras.json", "verificar.py", "LEIA-ME.txt"}
 VIGIADAS_PADRAO = 9
+ID_AWS = re.compile(r"^(i|vol|ami|snap)-[0-9a-f]{8,17}$")
+
+
+def ids_do_evento(ev: dict) -> list[str]:
+    """Ids da AWS (máquina, disco, imagem, cópia de disco) citados no pedido, na resposta e nos recursos do evento."""
+    ids: set[str] = set()
+
+    def varrer(o):
+        if isinstance(o, str):
+            if ID_AWS.match(o):
+                ids.add(o)
+        elif isinstance(o, list):
+            for v in o:
+                varrer(v)
+        elif isinstance(o, dict):
+            for v in o.values():
+                varrer(v)
+    try:
+        bruto = json.loads(ev.get("CloudTrailEvent") or "{}")
+    except ValueError:
+        bruto = {}
+    if isinstance(bruto, dict):
+        varrer(bruto.get("requestParameters"))
+        varrer(bruto.get("responseElements"))
+    for r in ev.get("Resources") or []:
+        varrer((r or {}).get("ResourceName"))
+    return sorted(ids)
+
+
+def alvo_vigiado(ev: dict, instancia: str, discos: list | None) -> str:
+    """Chamada vigiada pelo alvo: "maquina" (a da captura ou um disco dela), "outro" (outro recurso da conta) ou
+    "indeterminado" (sem alvo, ou disco citado sem saber os discos da máquina). Mesma regra da edge (nucleo.ts)."""
+    ids = ids_do_evento(ev)
+    if instancia in ids or any(d in ids for d in (discos or [])):
+        return "maquina"
+    if discos is None and any(x.startswith("vol-") for x in ids):
+        return "indeterminado"
+    return "outro" if ids else "indeterminado"
 
 
 def caminho(a: dict) -> str:
@@ -538,15 +577,32 @@ def _verificar(pasta: Path, openssl: str | None, cadeia_externa: Path | None) ->
         nomes = [x.get("EventName") for x in r.get("eventos", [])]
         p.item("TerminateInstances" in nomes, "a AWS registrou a destruição da máquina" if "TerminateInstances" in nomes
                else "a destruição da máquina NÃO aparece no registro")
+        discos = r.get("discos") if isinstance(r.get("discos"), list) else None
+        ini = ultimo_de("maquina.iniciou", papel="captura")
+        if "discos" in r and ini and "discos" in ini["c"]["dados"]:
+            p.item(ini["c"]["dados"]["discos"] == r.get("discos"),
+                   f"os discos da máquina são os lidos na AWS com ela viva (custódia nº {ini['seq']}): "
+                   + (", ".join(discos) if discos else "não lidos") if ini["c"]["dados"]["discos"] == r.get("discos")
+                   else "os discos do registro NÃO são os anotados na custódia quando a máquina iniciou")
         vig = r.get("vigiados")
         if vig is None:
             p.nota("chamadas vigiadas na conta: não consultadas neste registro")
-        elif vig.get("encontrados"):
-            p.item(False, "chamadas vigiadas na conta durante a captura: "
-                   + ", ".join(sorted({x.get('EventName', '?') for x in vig['encontrados']})))
         else:
-            p.item(True, f"nenhuma das {len(vig.get('chamadas', [])) or VIGIADAS_PADRAO} chamadas vigiadas na conta "
-                         "(cópia da máquina ou do disco, acesso remoto)")
+            alvos = [(x, alvo_vigiado(x, r.get("instancia") or "", discos)) for x in vig.get("encontrados") or []]
+            ruins = [x for x, a in alvos if a != "outro"]
+            outros = [x for x, a in alvos if a == "outro"]
+            total = len(vig.get("chamadas", [])) or VIGIADAS_PADRAO
+            if ruins:
+                p.item(False, "chamadas vigiadas que atingem a máquina da captura ou o disco dela (ou sem alvo "
+                       "identificável): " + ", ".join(f"{x.get('EventName', '?')} ({', '.join(ids_do_evento(x)) or 'sem alvo'})"
+                                                     for x in ruins))
+            else:
+                p.item(True, f"nenhuma das {total} chamadas vigiadas atingiu a máquina ou o disco dela (cópia da máquina "
+                             "ou do disco, acesso remoto, parada, troca de disco)")
+            if outros:
+                p.nota(f"na conta, no mesmo período, {len(outros)} chamada(s) vigiada(s) sobre outros recursos, sem "
+                       "atingir esta máquina: " + ", ".join(f"{x.get('EventName', '?')} ({', '.join(ids_do_evento(x))})"
+                                                           for x in outros))
 
     p.titulo("8. O que mais há no pacote")
     conhecidos = set(registrados) | DO_PACOTE | {"carimbos/manifesto.tsr", "carimbos/manifesto.ots",
