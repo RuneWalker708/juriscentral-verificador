@@ -1,0 +1,31 @@
+# Copia para ancoras/ cada âncora diária da custódia da Preservação de Provas, depois de conferir (publicar_ancoras.py).
+name: Âncoras diárias
+
+on:
+  schedule:
+    - cron: "25 3 * * *"   # 00h25 em Fortaleza (UTC−3), meia hora depois da âncora das 23h55
+    - cron: "25 15 * * *"  # 12h25: troca a prova OpenTimestamps pendente pela que já foi ao Bitcoin
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ancoras
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Conferir e copiar as âncoras novas
+        run: python3 -I publicar_ancoras.py --pasta ancoras --mensagem "$RUNNER_TEMP/mensagem.txt"
+      - name: Publicar
+        run: |
+          git add ancoras
+          if git diff --cached --quiet; then echo "Nada novo."; exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -F "$RUNNER_TEMP/mensagem.txt"
+          git push
