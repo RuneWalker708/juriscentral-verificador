@@ -1,2 +1,3 @@
-# Os .py saem byte a byte como foram publicados: o SHA-256 da tabela do README tem de bater.
-*.py -text
+# As âncoras vão byte a byte: sem conversão de fim de linha em nenhum sistema (os SHA-256 do ancora.json valem para o
+# arquivo como está).
+ancoras/** -text
