@@ -1,0 +1,22 @@
+{
+  "dia": "2026-12-21",
+  "seq": 67,
+  "elo": "412061c2d1294d6395294d25cf8e28f32167976ec1a76f80694267a79187d162",
+  "carimbo_em": "2026-12-22T02:55:03.461Z",
+  "carimbo_hora": "Dec 22 02:55:03.461 2026 GMT",
+  "emissor": "FreeTSA (freetsa.org)",
+  "icp_brasil": false,
+  "ots": "bitcoin",
+  "bitcoin_bloco": 981129,
+  "arquivos": {
+    "carimbo.tsr": "cb58f0ab7fc811c055a04ba1e80ae33572fd525bd4ba8fe3d56934bd8b4bf458",
+    "cadeia.pem": "1863f05c96e2f53a01a80dcdee40dacafe0cd6b6a73b26082cca31fc23a5c835",
+    "prova.ots": "853709d258d17f9f3b55ae0148c8b5815c91e49db02b02d7cc9bfe68d59c986b"
+  },
+  "conferido": [
+    "carimbo RFC 3161 sobre o elo: OpenSSL 'Verification: OK'",
+    "prova OpenTimestamps do mesmo elo",
+    "elo nº 67 da corrente refeita desde o nº 1, sem quebra"
+  ],
+  "fonte": "https://izssaqhftdnwyxwtmsjf.supabase.co/functions/v1/preservacao/publico/ancoras"
+}
