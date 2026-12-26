@@ -1,0 +1,22 @@
+{
+  "dia": "2026-12-25",
+  "seq": 71,
+  "elo": "2159f2a4f8259c2726345b48d54ace9c69c61610866136ac645acb37a2b4e0b6",
+  "carimbo_em": "2026-12-26T02:55:08.177Z",
+  "carimbo_hora": "Dec 26 02:55:08.177 2026 GMT",
+  "emissor": "ACT SERPRO (ICP-Brasil)",
+  "icp_brasil": true,
+  "ots": "bitcoin",
+  "bitcoin_bloco": 981635,
+  "arquivos": {
+    "carimbo.tsr": "55ee13587be3c4546520f2c489e80890d939651d152684faee73d90faf4dd809",
+    "cadeia.pem": "43d239add11d31b3613b845135c33e38cabaffa46b1c9a4789ba71bbfffa75d9",
+    "prova.ots": "ec064f212b29be9bcb895d6ef89de902943a9432baf38b1ad3a30ee4358bb331"
+  },
+  "conferido": [
+    "carimbo RFC 3161 sobre o elo: OpenSSL 'Verification: OK'",
+    "prova OpenTimestamps do mesmo elo",
+    "elo nº 71 da corrente refeita desde o nº 1, sem quebra"
+  ],
+  "fonte": "https://izssaqhftdnwyxwtmsjf.supabase.co/functions/v1/preservacao/publico/ancoras"
+}
